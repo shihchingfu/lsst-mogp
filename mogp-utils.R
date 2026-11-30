@@ -88,7 +88,7 @@ print_param_est <- function(draws, param_name, D, Q, FUN = mean) {
     out <- t(out)
   }
 
-  if (param_name == "signal_sd") {
+  if (param_name == "signal_sd" | param_name == "noise_sd") {
     rownames(out) <- ""
   } else {
     rownames(out) <- paste("Component", 1:Q)
@@ -450,6 +450,9 @@ pred_D2_Q_draw <- function(
                  theta = get_param_mat(posterior_draw, "theta", Q),
                  phi =  get_param_mat(posterior_draw, "phi", Q))
 
+
+  noise_sd <- as.numeric( posterior_draw[c("noise_sd[1]", "noise_sd[2]")] )
+
   # Training covariance of [y1; y2], including observation noise
   Kxx12 <- Kmat_ij_D2_Q(t1, t2, 1, 2, params)
   Kxx11 <- Kmat_ij_D2_Q(t1, t1, 1, 1, params)
@@ -459,7 +462,9 @@ pred_D2_Q_draw <- function(
     cbind(Kxx11, Kxx12),
     cbind(t(Kxx12), Kxx22)
   )
-  Kxx <- (Kxx + t(Kxx)) / 2 + diag(c(y1_se, y2_se) + jitter)
+  Kxx <- (Kxx + t(Kxx)) / 2 +
+    diag(c(y1_se, y2_se) + jitter) +
+    diag( rep(noise_sd, c(N1, N2)) )
 
   # Test-train cross-covariance: rows [f1*; f2*], columns [y1; y2]
   Kstar11 <- Kmat_ij_D2_Q(ts1, t1, 1, 1, params)
@@ -490,9 +495,15 @@ pred_D2_Q_draw <- function(
 
   f <- rmvn(m, C) # joint draw of [f1*; f2*]
 
+  band1_noise <- rnorm(n = S1, mean = 0, sd = noise_sd[1])
+  band2_noise <- rnorm(n = S2, mean = 0, sd = noise_sd[2])
+
+  y <- f + c(band1_noise, band2_noise)
+
   data.frame(
     ts = c(ts1, ts2),
     fs = f,
+    ys = y,
     d = factor(rep(c(1, 2), times = c(S1, S2)))
   )
 }
@@ -652,17 +663,18 @@ prior_draw <- function(cfg) {
   ell <- matrix(rtrunc_invgamma(2 * Q, cfg$ell_alpha, cfg$ell_beta, cfg$ell_min, cfg$ell_max), Q, 2)
   theta2 <- rtrunc_norm(Q, cfg$theta_scale, -cfg$theta_max, cfg$theta_max)
   phi2   <- runif(Q, -pi, pi)
+  noise_sd <- abs(rnorm(2, 0, cfg$noise_prior_sd))
 
   Sigma <- 1 / ell^2
   v <- sweep(s, 2, signal_sd^2, "*")
   w <- sqrt(v / sqrt(2 * pi * Sigma))
-  list(signal_sd = signal_sd, s = s, v = v, w = w, mu = cbind(mu1, mu2),
+  list(signal_sd = signal_sd, noise_sd = noise_sd, s = s, v = v, w = w, mu = cbind(mu1, mu2),
        ell = ell, Sigma = Sigma, theta = cbind(rep(0, Q), theta2),
        phi = cbind(rep(0, Q), phi2))
 }
 
 # Prior predictive draws
-# cfg = list(Q, ell_min, ell_max, ell_alpha, ell_beta, signal_sd_scale, dir_conc, mu_scale, theta_scale, theta_max)
+# cfg = list(Q, ell_min, ell_max, ell_alpha, ell_beta, signal_sd_scale, dir_conc, mu_scale, theta_scale, theta_max, noise_prior_sd)
 prior_predictive <- function(cfg,
                              tstart, tend,
                              n_per_band = 100,

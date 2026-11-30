@@ -23,12 +23,6 @@ color_scheme_set("viridis")
 
 source(here("mogp-utils.R"))
 
-EXECUTE_SAMPLING <- TRUE
-
-N_CHAINS <- 6
-N_WARMUP <- 1000
-N_SAMPLES <- 1000
-
 object_id_str <- "743582465276248313"
 ```
 
@@ -92,6 +86,8 @@ mu_scale <- 1 # cycles per day
 theta_max <- T_range/2
 theta_scale <- T_range/6
 
+noise_prior_sd <- 0.2
+
 dir_conc <- 0.8
 
 cfg <- list(
@@ -104,7 +100,8 @@ cfg <- list(
   dir_conc = dir_conc, 
   mu_scale = mu_scale,
   theta_scale = theta_scale, 
-  theta_max = theta_max
+  theta_max = theta_max,
+  noise_prior_sd = noise_prior_sd
 )
 cfg
 ```
@@ -138,23 +135,24 @@ summary(band1_lsp)
 band2_lsp <- lsp(x = band2_df$y_std, times = band2_df$t, plot = TRUE)
 summary(band2_lsp)
 
+band1_mean <- mean(band1_df$y_nJy)
+band1_sd <- sd(band1_df$y_nJy)
+
+band2_mean <- mean(band2_df$y_nJy)
+band2_sd <- sd(band2_df$y_nJy)
+
+band1_mean
+band1_sd
+band2_mean
+band2_sd
+
+
 ```
 
 ```{r}
 2*pi*0.072582
 2*pi*0.92487
 ```
-
-```{r}
-band1_pp_draw <- prior_draws |> 
-  filter(.draw == 1, band == "u")
-
-band1_pp_lsp <- lsp(x = band1_pp_draw$f, times = band1_pp_draw$t, plot = TRUE)
-summary(band1_pp_lsp)
-
-
-```
-
 
 ```{r fig.asp=0.5, fig.width=10}
 prior_draws |> 
@@ -180,6 +178,11 @@ prior_draws |>
 # Model Fitting
 
 ```{r}
+stan_model <- cmdstan_model(here("stan", "mosmgp-D2-Q.stan"))
+```
+
+
+```{r}
 # Load from nutpie
 
 posteriors <- read_csv(
@@ -203,14 +206,19 @@ all_draws_df <- as_draws_df(cbind(
 Check the converge for the parameters that were sampled: 
 
 ```{r}
-sampled_vars <- c("signal_sd", "s", "mu", "ell", "theta", "phi")
-all_vars <- c("signal_sd", "s", "v", "ell", "w", "mu", "Sigma", "theta", "phi")
+sampled_vars <- c("signal_sd", "noise_sd", "s", "mu", "ell", "theta", "phi")
+all_vars <- c("signal_sd", "noise_sd", "s", "v", "ell", "w", "mu", "Sigma", "theta", "phi")
 
 summarise_draws(all_draws_df, default_convergence_measures())
 ```
 
 ```{r}
 mcmc_trace(all_draws_df, pars = vars(starts_with("signal")), 
+           facet_args = list(nrow = 2, strip.position = "right"))
+```
+
+```{r}
+mcmc_trace(all_draws_df, pars = vars(starts_with("noise")), 
            facet_args = list(nrow = 2, strip.position = "right"))
 ```
 
@@ -238,11 +246,14 @@ mcmc_trace(all_draws_df, pars = vars(starts_with("theta")),
 ## Selected Chains
 
 ```{r}
-selected_chains <- c(3,4)
+#selected_chains <- c(1,3,4,5,6,8)
+#selected_chains <- c(1,6,8)
+selected_chains <- c(3,4,5)
 
 output_draws_df <- subset_draws(all_draws_df, chain = selected_chains) 
 summarise_draws(output_draws_df, default_convergence_measures())
 ```
+
 ## Posterior Predictive Check
 
 ```{r}
@@ -256,7 +267,10 @@ ts1 <- seq(from = 0, to = signif(max(input_df$t), 2), length.out = n_star)
 ts2 <- ts1
 
 # Draw posterior predictive samples using a particular posterior draw
-post_draw <- output_draws_df[sample.int(nrow(output_draws_df), 1),]
+
+rand_idx <- sample.int(nrow(output_draws_df), 1) # 4880
+
+post_draw <- output_draws_df[rand_idx,]
 
 pp_draw <- pred_D2_Q_draw(post_draw, 
                           Q = Q, 
@@ -271,12 +285,15 @@ pp_draw <- pred_D2_Q_draw(post_draw,
 
 ggplot() +
   geom_linerange(data = input_df, 
-                 mapping = aes(x = t, ymax = y_std + y_se_std, ymin = y_std - y_se_std), colour = "black") +
+                 mapping = aes(x = t, 
+                               ymax = y_std + y_se_std, 
+                               ymin = y_std - y_se_std), 
+                 colour = "black") +
   geom_line(data = pp_draw, mapping = aes(x = ts, y = fs, colour = factor(d))) +
   geom_point(data = input_df, mapping = aes(x = t, y = y_std, fill = factor(d)), shape = 21, size = 1.5) +
   labs(colour = "Band", fill = "Band", y = "f",
-       title = "Single posterior predictive sample") +
-  facet_wrap(vars(d), ncol = 1, scales = "free_y", strip.position = "right")
+       title = glue("Single posterior predictive sample ({rand_idx})")) +
+  facet_wrap(vars(d), ncol = 1, scales = "fixed", strip.position = "right")
 ```
 
 ```{r}
@@ -315,18 +332,26 @@ pp_draws |>
   geom_ribbon(aes(ymin = Q2.5, ymax = Q97.5, alpha = "95%")) +
   geom_ribbon(aes(ymin = Q16, ymax = Q84, alpha = "68%")) +
   geom_line(aes(colour = d, y = Mean), alpha = 1) +
-  #geom_linerange(data = input_df, mapping = aes(x = t, ymax = y_std + y_se_std, ymin = y_std - y_se_std), colour = "black") +
+  #geom_linerange(data = input_df, mapping = aes(x = t, ymax = y_std + y_se_std, ymin = y_std - y_se_std, colour = "black")) +
   geom_point(data = input_df, mapping = aes(x = t, y = y_std, fill = factor(d)), shape = 21, size = 1) +
   scale_alpha_manual(values = c(`95%` = 0.2, `68%` = 0.5)) +
   labs(colour = "Band", fill = "Band", alpha = "Quantile",
        y = "Standardised f", x = "t [minutes]", ) +
+  facet_wrap(vars(d), scales = "free_y", strip.position = "right", ncol = 1) +
   theme(legend.position = "top")
 ```
 
 ## Hyperparameter Posteriors
 
 ```{r}
-posterior_means <- output_draws_df |> 
+output_draws_df |> as.data.frame() |> 
+  pivot_longer(-c(.chain, .draw, .iteration), names_to = "param") |> 
+  group_by(param) |> 
+  summarise(Mean = round(mean(value), 3))
+```
+
+```{r}
+posterior_means <- output_draws_df |> as.data.frame() |> 
   dplyr::select(matches(all_vars), -.draw) |> 
   colMeans()
 posterior_means |> round(3)
@@ -334,7 +359,7 @@ posterior_means |> round(3)
 
 ```{r}
 posterior_modes <- sapply(dplyr::select(as.data.frame(output_draws_df), matches(all_vars), -.draw), estimate_mode)
-posterior_modes |> round(3)
+posterior_modes |> round(3) |> c()
 ```
 
 
@@ -352,11 +377,14 @@ print_param_est(output_draws_df, "s", D, Q)
 plot_draw_histograms(output_draws_df, "s")
 ```
 
-Component 2 has only a negligible share of the total variability in the signal. We can only consider estimates from Component 1 for the remainder of this analysis.
-
 ## Checking $\ell$
 
 Check that is is not pushed up against the limits and not near zero.
+
+```{r}
+round( c(ell_min, ell_max), 3 )
+```
+
 
 ```{r warning=FALSE}
 library(invgamma)
@@ -377,11 +405,6 @@ print_param_est(output_draws_df, "ell", D, Q)
 print_param_est(output_draws_df, "ell", D, Q, \(x) quantile(x, probs = 0.95))
 ```
 
-Looking only at Component 1, the coherence length scale is:
-  - Band 1: 19.1 minutes (90% CI [16.5, 22.2])
-  - Band 2: 19.0 minutes (90% CI [16.5, 21.7])
-
-
 ## Checking coupling between bands within components
 
 ```{r}
@@ -401,15 +424,24 @@ colnames(coup) <- paste("Component", 1:Q)
 round(coup, 2)
 ```
 
-There is strong coupling between the bands in both components.
-
 ## Interpreting `signal_sd`
 
 $S_i$ is the total standard deviation of the signal in each band, here: $i = 1,2$.
 
 ```{r}
-print_param_est(output_draws_df, "signal_sd", D, Q)
-#print_param_est(output_draws, "signal_sd", D, Q, estimate_mode)
+print_param_est(output_draws_df, "signal_sd", D, Q, mean)
+print_param_est(output_draws_df, "signal_sd", D, Q, median)
+```
+
+```{r}
+output_draws_df |> 
+  group_by(.chain) |> 
+  summarise(Mean_signal_sd1 = mean(`signal_sd[1]`),
+            Mean_signal_sd2 = mean(`signal_sd[2]`))
+```
+
+```{r}
+c( sd(band1_df$y_std), sd(band2_df$y_std) )
 ```
 
 ```{r}
@@ -434,6 +466,39 @@ output_draws_df |>
 
 The estimated total standard deviations are close to 1 as expected.
 
+## Interpreting `noise_sd`
+
+```{r}
+print_param_est(output_draws_df, "noise_sd", D, Q)
+```
+
+```{r}
+median(band1_df$y_se_std) # Band 1 observed noise
+median(band2_df$y_se_std) # Band 2 observed noise
+```
+
+
+```{r}
+output_draws_df |>
+  as.data.frame() |> 
+  dplyr::select(.draw, starts_with("noise")) |> 
+  pivot_longer(2:3) |> 
+  separate_wider_position(cols = name,  width = c("p" = 8, 1, "Band" = 1, 1)) |> 
+  ggplot() +
+  geom_histogram(mapping = aes(x = value, fill = Band, y = after_stat(density)), 
+                 bins = 50, 
+                 position = "identity", 
+                 alpha = 0.5) +
+  geom_function(fun = dnorm, 
+                args = list(sd = noise_prior_sd), 
+                mapping = aes(colour = "Prior"), 
+                linetype = "dashed",
+                xlim = c(0, 3)) +
+  scale_colour_manual(values = "black") +
+  labs(x = "noise_sd", colour = "")
+```
+
+
 ## Interpreting $\Sigma$
 
 $\Sigma$s refer to the widths of the bumps in the spectral domain centred at the $\mu$s.
@@ -448,16 +513,7 @@ plot_draw_histograms(output_draws_df, "Sigma") +
   scale_x_continuous(transform = "log10", labels = scales::label_number())
 ```
 
-Only the spectral variances in Component 1 are interpretable.
-
 Recall that coherence length ($\ell$) is the reciprocal of spectral width (square root of spectral variance) = $1/\sqrt{\Sigma}$. 
-
-```{r}
-1/sqrt(0.002797843)
-1/sqrt(0.002838232)
-```
-
-These estimates are comparable to estimates calculated above.
 
 ## Interpreting $w$
 
@@ -471,12 +527,7 @@ print_param_est(output_draws_df, "w", D, Q)
 plot_draw_histograms(output_draws_df, "w")
 ```
 
-Estimates for the weights are:
-- Band 1: 2.39
-- Band 2: 3.04
-
 These are not interpretable by themselves since the variance also depends on $\sqrt{\Sigma}$
-
 
 ## Interpreting $v$
 
@@ -491,13 +542,6 @@ print_param_est(output_draws_df, "v", D, Q)
 ```{r}
 plot_draw_histograms(output_draws_df, "v")
 ```
-
-Once again, Component 1 captures almost all of the variance across both bands, so Component 2 is ignored.
-
-- Band 1: 0.78
-- Band 2: 1.27
-
-Approximately 38\% of the total variance is captured by Band 1.
 
 ## Interpreting $\mu$s
 
@@ -521,15 +565,6 @@ print_param_est(output_draws_df, "mu", D, Q)
 print_param_est(output_draws_df, "mu", D, Q, \(x) quantile(x, 0.95))
 ```
 
-NB: Only Component 1 has a non-neglible share.
-
-In Band 1, estimate is 0.0147 radians/minute (90% CI [0.0016, 0.032]).
-
-In Band 2, estimate is 0.0171 radians/minute (90% CI [0.0021, 0.039]).
-
-The separation between these two is approximately 0.0024 radians/minute which is narrower than the spectral widths of their PSD peaks ($\sqrt{\boldsymbol{\Sigma}} =  (0.053, 0.053)$). This reflects the "coupling" calculation above.
-
-
 ## Interpreting $\theta$s
 
 Entry `theta[q,i]` is band `i`’s (column) time shift within component `q` (row).
@@ -550,13 +585,12 @@ output_draws_df |>
   labs(colour = "")
 ```
 
-The posterior is clearly bimodal and seemingly symmetrical about zero.
-
 ```{r}
 output_draws_df |> 
   ggplot() +
-  aes(x = abs(`theta[1,2]`)) +
+  aes(x = `theta[2,2]`) +
   geom_histogram(aes(y = after_stat(density)), bins = 40) +
+  geom_vline(xintercept = 0, colour = "red")  +
   geom_function(fun = dnorm, 
                 args = list(sd = theta_scale), 
                 mapping = aes(colour = "Prior"), 
@@ -565,7 +599,6 @@ output_draws_df |>
   labs(colour = "")
 ```
 
-
 ```{r}
 print_param_est(output_draws_df, "theta", D, Q)
 ```
@@ -573,26 +606,33 @@ print_param_est(output_draws_df, "theta", D, Q)
 ## Intepreting $\phi$
 
 ```{r}
-plot_draw_histograms(output_draws_df, "phi") +
-  geom_function(fun = dnorm, 
-                args = list(sd = theta_scale), 
-                mapping = aes(colour = "Prior"), 
-                linetype = "dashed") +
-  scale_colour_manual(values = "black")
+print_param_est(output_draws_df, "phi", D, Q)
 ```
 
 ```{r}
 output_draws_df |> 
   ggplot() +
   aes(x = `phi[1,2]`) +
-  geom_histogram(bins = 50) +
-  geom_vline(xintercept = 0, colour = "red") 
+  geom_histogram(aes(y = after_stat(density)), bins = 40) +
+  geom_vline(xintercept = 0, colour = "red")  +
+  geom_function(fun = dunif, 
+                args = list(min = -pi, max = pi), 
+                mapping = aes(colour = "Prior"), 
+                linetype = "dashed") +
+  scale_colour_manual(values = "black") +
+  labs(colour = "")
 ```
 
 ```{r}
 output_draws_df |> 
   ggplot() +
   aes(x = `phi[2,2]`) +
-  geom_histogram(bins = 50) # +
-  #geom_vline(xintercept = 0, colour = "red") 
+  geom_histogram(aes(y = after_stat(density)), bins = 40) +
+  geom_vline(xintercept = 0, colour = "red")  +
+  geom_function(fun = dunif, 
+                args = list(min = -pi, max = pi), 
+                mapping = aes(colour = "Prior"), 
+                linetype = "dashed") +
+  scale_colour_manual(values = "black") +
+  labs(colour = "")
 ```
