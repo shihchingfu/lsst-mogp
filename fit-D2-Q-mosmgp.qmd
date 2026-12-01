@@ -34,17 +34,26 @@ head(lc_df)
 ```
 
 ```{r}
+summary(lc_df)
+```
+
+
+```{r fig.asp=0.5, fig.width=10}
+library(scales)
 lc_df |> 
   ggplot() +
   aes(x = t_MJD, y = y_nJy, colour = band) +
   geom_linerange(aes(ymax = y_nJy + y_se_nJy, ymin = y_nJy - y_se_nJy), colour = "black") +
-  geom_point(aes(fill = band), shape = 21, colour = "black") +
+  geom_point(aes(fill = band, shape = band), size = 3, colour = "black") +
+  scale_shape_manual(values = c(22, 21:25)) +
   geom_rug(sides = "b", position = "jitter", alpha = 0.3) +
-  labs(x = glue("Time [MJD]"), y = "Flux density [nJy]", 
-       title = "All bands", colour = "Band", fill = "Band") 
+  coord_cartesian(xlim = c(60791, 60880)) +
+  labs(x = glue("Time [MJD]"), y = "PSF direct image flux [nJy]",
+       title = glue("Object: {object_id_str}"), 
+       shape = "Band", colour = "Band", fill = "Band") 
 ```
 
-```{r}
+```{r fig.asp=0.5, fig.width=10}
 input_df <- lc_df  |> 
   filter(band %in% c("u", "g")) |> 
   rename(t = t_0)
@@ -53,10 +62,10 @@ input_df |>
   ggplot() +
   aes(x = t, y = y_std, colour = band) +
   geom_linerange(aes(ymax = y_std + y_se_std, ymin = y_std - y_se_std), colour = "black") +
-  geom_point(aes(fill = band), shape = 21, colour = "black") +
+  geom_point(aes(fill = band), size = 3, shape = 21, colour = "black") +
   geom_rug(sides = "b", position = "jitter", alpha = 0.3) +
   labs(x = glue("Time [days]"), y = "Standardised flux density", 
-       title = "Two bands", colour = "Band", fill = "Band") 
+       colour = "Band", fill = "Band") 
 ```
 
 ```{r}
@@ -145,8 +154,6 @@ band1_mean
 band1_sd
 band2_mean
 band2_sd
-
-
 ```
 
 ```{r}
@@ -181,7 +188,6 @@ prior_draws |>
 stan_model <- cmdstan_model(here("stan", "mosmgp-D2-Q.stan"))
 ```
 
-
 ```{r}
 # Load from nutpie
 
@@ -196,7 +202,6 @@ all_draws_df <- as_draws_df(cbind(
   .iteration = as.integer(posteriors$draw),
   .draw      = seq_len(nrow(posteriors))
 ))
-
 ```
 
 # Results
@@ -261,16 +266,16 @@ output_draws_df
 ```
 
 
-```{r}
+```{r fig.width=10, fig.asp=0.5}
 n_star <- 300
 ts1 <- seq(from = 0, to = signif(max(input_df$t), 2), length.out = n_star)
 ts2 <- ts1
 
 # Draw posterior predictive samples using a particular posterior draw
 
-rand_idx <- sample.int(nrow(output_draws_df), 1) # 4880
+rand_idx <- sample.int(nrow(output_draws_df), 1)
 
-post_draw <- output_draws_df[rand_idx,]
+post_draw <- as.data.frame(output_draws_df)[1,]
 
 pp_draw <- pred_D2_Q_draw(post_draw, 
                           Q = Q, 
@@ -281,33 +286,42 @@ pp_draw <- pred_D2_Q_draw(post_draw,
                           y1_se = band1_df$y_se_std, 
                           y2_se = band2_df$y_se_std, 
                           ts1 = ts1, 
-                          ts2 = ts2)
-
+                          ts2 = ts2) |> 
+  mutate(band = factor(d, levels = 1:2, labels = c("u", "g")))
+#```
+#
+#```{r fig.width=10, fig.asp=0.5}
 ggplot() +
   geom_linerange(data = input_df, 
                  mapping = aes(x = t, 
                                ymax = y_std + y_se_std, 
                                ymin = y_std - y_se_std), 
                  colour = "black") +
-  geom_line(data = pp_draw, mapping = aes(x = ts, y = fs, colour = factor(d))) +
-  geom_point(data = input_df, mapping = aes(x = t, y = y_std, fill = factor(d)), shape = 21, size = 1.5) +
-  labs(colour = "Band", fill = "Band", y = "f",
+  geom_line(data = pp_draw, mapping = aes(x = ts, y = fs, colour = band)) +
+  geom_point(data = input_df, mapping = aes(x = t, y = y_std, fill = band), shape = 21, size = 1.5) +
+  labs(colour = "Band", fill = "Band", y = "Standardised Flux",
+       x = "Time [days]",
        title = glue("Single posterior predictive sample ({rand_idx})")) +
-  facet_wrap(vars(d), ncol = 1, scales = "fixed", strip.position = "right")
+  facet_wrap(vars(band), ncol = 1, scales = "fixed", strip.position = "right") +
+  theme(strip.text = element_blank())
 ```
 
-```{r}
+```{r fig.asp=0.5, fig.width=10}
+mean_colvec <- rep(c(band1_mean, band2_mean), times = c(length(ts1), length(ts2)))
+sd_colvec <- rep(c(band1_sd, band2_sd), times = c(length(ts1), length(ts2)))
+
 ggplot() +
   geom_linerange(data = input_df, 
-                 mapping = aes(x = t, ymax = y_std + y_se_std, ymin = y_std - y_se_std), 
+                 mapping = aes(x = t, ymax = y_nJy + 2*y_se_nJy, ymin = y_nJy - 2*y_se_nJy), 
                  colour = "black") +
-  geom_line(data = pp_draw, aes(x = ts, y = fs, colour = d)) +
-  geom_point(data = input_df, mapping = aes(x = t, y = y_std, fill = factor(d)), shape = 21, size = 1.5) +
-  labs(colour = "Band", fill = "Band", y = "Standardised f",
-       title = "Single posterior predictive sample")
+  geom_line(data = pp_draw, mapping = aes(x = ts, y = fs*sd_colvec + mean_colvec, colour = band), alpha = 0.8, linewidth = 0.5) +
+  geom_point(data = input_df, mapping = aes(x = t, y = y_nJy, fill = band), shape = 21, size = 1.5) +
+  labs(colour = "Band", fill = "Band", y = "PSF direct image flux [nJy]",
+       title = "Single posterior predictive sample",
+       x = "Time [days]")
 ```
 
-```{r}
+```{r fig.asp=0.5, fig.width=10}
 pp_draws <- pred_D2_Q(draws = output_draws_df, 
                       Q = Q,
                       t1 = band1_df$t, 
@@ -318,27 +332,50 @@ pp_draws <- pred_D2_Q(draws = output_draws_df,
                       y2_se = band2_df$y_se_std, 
                       ts1 = ts1, 
                       ts2 = ts2, 
-                      n_draws = 50)
+                      n_draws = 50) |> 
+  mutate(band = factor(d, levels = 1:2, labels = c("u", "g")),
+         fs_nJy = fs*sd_colvec + mean_colvec)
 
 pp_draws |> 
-  summarise(.by = c(d, ts),
+  summarise(.by = c(band, ts),
             Mean = mean(fs),
             Q2.5 = quantile(fs, probs = 0.025),
             Q97.5 = quantile(fs, probs = 0.975),
             Q16 = quantile(fs, probs = 0.16),
             Q84 = quantile(fs, probs = 0.84)) |> 
   ggplot() +
-  aes(x = ts, fill = d) +
+  aes(x = ts, fill = band) +
   geom_ribbon(aes(ymin = Q2.5, ymax = Q97.5, alpha = "95%")) +
   geom_ribbon(aes(ymin = Q16, ymax = Q84, alpha = "68%")) +
-  geom_line(aes(colour = d, y = Mean), alpha = 1) +
+  geom_line(aes(colour = band, y = Mean), alpha = 1) +
   #geom_linerange(data = input_df, mapping = aes(x = t, ymax = y_std + y_se_std, ymin = y_std - y_se_std, colour = "black")) +
-  geom_point(data = input_df, mapping = aes(x = t, y = y_std, fill = factor(d)), shape = 21, size = 1) +
+  geom_point(data = input_df, mapping = aes(x = t, y = y_std, fill = band), shape = 21, size = 1) +
   scale_alpha_manual(values = c(`95%` = 0.2, `68%` = 0.5)) +
   labs(colour = "Band", fill = "Band", alpha = "Quantile",
-       y = "Standardised f", x = "t [minutes]", ) +
-  facet_wrap(vars(d), scales = "free_y", strip.position = "right", ncol = 1) +
-  theme(legend.position = "top")
+       y = "Standardised Flux", x = "Time [days]", ) +
+  facet_wrap(vars(band), scales = "fixed", strip.position = "right", ncol = 1) +
+  theme(legend.position = "top", strip.text = element_blank())
+```
+
+
+```{r fig.asp=0.5, fig.width=10}
+pp_draws |> 
+  summarise(.by = c(band, ts),
+            Mean = mean(fs_nJy),
+            Q2.5 = quantile(fs_nJy, probs = 0.025),
+            Q97.5 = quantile(fs_nJy, probs = 0.975),
+            Q16 = quantile(fs_nJy, probs = 0.16),
+            Q84 = quantile(fs_nJy, probs = 0.84)) |> 
+  ggplot() +
+  aes(x = ts, fill = band) +
+  geom_ribbon(aes(ymin = Q2.5, ymax = Q97.5, alpha = "95%")) +
+  geom_ribbon(aes(ymin = Q16, ymax = Q84, alpha = "68%")) +
+  geom_line(aes(colour = band, y = Mean), alpha = 1) +
+  geom_point(data = input_df, mapping = aes(x = t, y = y_nJy, fill = band), shape = 21, size = 2) +
+  scale_alpha_manual(values = c(`95%` = 0.1, `68%` = 0.3)) +
+  labs(colour = "Band", fill = "Band", alpha = "Quantile",
+       y = "PSF direct image flux [nJy]", x = "Time [days]", ) +
+  theme(legend.position = "right")
 ```
 
 ## Hyperparameter Posteriors
@@ -347,7 +384,9 @@ pp_draws |>
 output_draws_df |> as.data.frame() |> 
   pivot_longer(-c(.chain, .draw, .iteration), names_to = "param") |> 
   group_by(param) |> 
-  summarise(Mean = round(mean(value), 3))
+  summarise(Mean = round(mean(value), 3),
+            SD = round(sd(value), 3),
+            Median = round(median(value), 3))
 ```
 
 ```{r}
@@ -555,14 +594,13 @@ plot_draw_histograms(output_draws_df, "mu") +
                 args = list(sd = mu_scale), 
                 mapping = aes(colour = "Prior"), 
                 linetype = "dashed") +
-  scale_colour_manual(values = "black")
+  scale_colour_manual(values = "black") +
+  labs(x = "Spectral Frequency [radians/day]", y = "Density")
 ```
 
 
 ```{r}
-print_param_est(output_draws_df, "mu", D, Q, \(x) quantile(x, 0.05))
 print_param_est(output_draws_df, "mu", D, Q)
-print_param_est(output_draws_df, "mu", D, Q, \(x) quantile(x, 0.95))
 ```
 
 ## Interpreting $\theta$s

@@ -38,7 +38,7 @@ lc_df <- lc_raw |>
 head(lc_df)
 ```
 
-```{r}
+```{r fig.width=10, fig.asp=0.5}
 lc_df |>
   ggplot() +
   aes(x = t_MJD, y = y_nJy, colour = band) +
@@ -51,8 +51,6 @@ lc_df |>
     y = "PSF direct image flux [nJy]",
     colour = "Band", fill = "Band", shape = "Band"
   )
-
-
 ```
 
 ```{r fig.height=6}
